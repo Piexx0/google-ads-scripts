@@ -30,15 +30,17 @@
  *   PMax convertit mieux, le mot-clé Search fait peut-être doublon.
  *
  * LIMITES CONNUES
- * - PMax ne donne que des catégories (groupes de requêtes), pas des requêtes
+ * - Le script lit les catégories PMax (groupes de requêtes), pas les requêtes
  *   exactes : le rapprochement se fait sur les mots, il est indicatif.
+ *   Vérifiez les termes exacts dans le rapport sur les termes de recherche
+ *   de la campagne PMax avant d'exclure.
  * - Google renvoie parfois des métriques partielles sur certaines catégories
  *   (impressions sans clics ni coût) par seuil de confidentialité. Le CPA
  *   PMax est alors affiché "n/d".
  * - Seuls les termes Search ayant reçu au moins un clic sont analysés, pour
  *   garder un temps d'exécution raisonnable sur les gros comptes.
- * - Les exclusions PMax se posent au niveau du compte (listes de mots-clés
- *   négatifs au niveau du compte, exclusions de marque) : le script ne les
+ * - Les exclusions PMax se posent dans la campagne, au niveau du compte, ou
+ *   avec les exclusions de marque : le script ne les
  *   pose pas, il vous donne la liste.
  */
 
@@ -269,7 +271,7 @@ function analyseCategory_(cat, searchTerms, keywordIndex) {
     hint = 'Le mot-clé existe mais ne reçoit rien : vérifier budget, Ad Rank et statut du groupe.';
   } else if (search.clicks >= 10 && searchRate > pmaxRate * 1.2) {
     verdict = 'Search convertit mieux';
-    hint = 'Exclure ces termes de PMax (liste de négatifs au niveau du compte) et garder le mot-clé Search.';
+    hint = 'Exclure ces termes de PMax (négatifs de campagne ou de compte) et garder le mot-clé Search.';
   } else if (cat.clicks >= 10 && pmaxRate > searchRate * 1.2) {
     verdict = 'PMax convertit mieux';
     hint = 'Vérifier annonces et page du mot-clé Search, ou le laisser à PMax.';

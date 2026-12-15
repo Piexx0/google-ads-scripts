@@ -2,9 +2,9 @@
  * PMax Insights & Placements Report
  * Par Pierre Bordier — https://pierrebordier.com
  *
- * Performance Max ne donne quasiment aucune visibilité native sur les
- * search terms ni sur les placements Display/YouTube consommés par les
- * campagnes. Ce script lit ces deux rapports (lecture seule, aucune
+ * Performance Max diffuse sur des recherches et des placements
+ * Display/YouTube que vous n'avez pas choisis. Ce script lit les catégories
+ * de recherche et les placements (lecture seule, aucune
  * modification du compte) et les publie dans un Google Sheet, avec un
  * résumé envoyé par e-mail.
  *

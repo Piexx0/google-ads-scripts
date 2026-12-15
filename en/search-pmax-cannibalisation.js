@@ -29,14 +29,15 @@
  *   converts better, the Search keyword may be redundant.
  *
  * KNOWN LIMITS
- * - PMax only exposes categories (groups of queries), not exact queries: the
- *   matching is done on words and is indicative.
+ * - The script reads PMax categories (groups of queries), not exact queries:
+ *   the matching is done on words and is indicative. Check the exact terms in
+ *   the PMax campaign's search terms report before you exclude anything.
  * - Google sometimes returns partial metrics on some categories (impressions
  *   without clicks or cost) for privacy thresholds. PMax CPA then shows "n/a".
  * - Only Search terms with at least one click are analysed, to keep the run
  *   time reasonable on large accounts.
- * - PMax exclusions are set at account level (account-level negative keyword
- *   lists, brand exclusions): the script does not set them, it gives you the
+ * - PMax exclusions are set in the campaign, at account level, or with brand
+ *   exclusions: the script does not set them, it gives you the
  *   list.
  */
 
@@ -267,7 +268,7 @@ function analyseCategory_(cat, searchTerms, keywordIndex) {
     hint = 'The keyword exists but gets nothing: check budget, Ad Rank and ad group status.';
   } else if (search.clicks >= 10 && searchRate > pmaxRate * 1.2) {
     verdict = 'Search converts better';
-    hint = 'Exclude these terms from PMax (account-level negative list) and keep the Search keyword.';
+    hint = 'Exclude these terms from PMax (campaign or account negatives) and keep the Search keyword.';
   } else if (cat.clicks >= 10 && pmaxRate > searchRate * 1.2) {
     verdict = 'PMax converts better';
     hint = 'Check the ads and landing page of the Search keyword, or leave it to PMax.';
