@@ -3,10 +3,10 @@
  * Par Pierre Bordier — https://pierrebordier.com
  *
  * Performance Max et vos campagnes Search se disputent les mêmes requêtes,
- * et Google ne fournit aucun rapport pour le voir. Ce script croise les
- * catégories de termes de recherche de vos campagnes PMax avec les termes
+ * et Google ne fournit aucun rapport qui les mette côte à côte. Ce script
+ * croise les termes de recherche exacts de vos campagnes PMax avec les termes
  * de recherche et les mots-clés de vos campagnes Search, puis liste les
- * chevauchements avec la performance de chaque côté (clics, coût,
+ * requêtes communes avec la performance de chaque côté (clics, coût,
  * conversions, taux de conversion, CPA). Lecture seule : il ne modifie
  * rien, il vous dit où regarder.
  *
@@ -14,34 +14,31 @@
  * 1. Google Ads > Outils et paramètres > Actions groupées > Scripts > "+".
  * 2. Collez tout ce fichier, remplacez les valeurs du bloc CONFIG.
  * 3. Créez un Google Sheet vide et copiez son URL dans SPREADSHEET_URL
- *    (le script écrase deux onglets : "Chevauchements" et "Catégories PMax").
+ *    (le script écrase deux onglets : "Chevauchements" et "Termes PMax").
  * 4. "Aperçu" pour un premier test, puis "Enregistrer".
  * 5. Planifiez une exécution hebdomadaire.
  *
  * COMMENT LIRE LE RÉSULTAT
- * - Une ligne = une catégorie de recherche PMax qui recoupe des termes de
- *   recherche Search (mêmes mots, après retrait des mots vides).
- * - "Mot-clé identique" : un mot-clé Search actif a exactement le même
- *   texte que la catégorie. Si PMax diffuse quand même, c'est en général que
- *   le mot-clé est limité par le budget, par un Ad Rank trop faible, ou que
- *   la catégorie agrège des variantes que le mot-clé ne couvre pas.
- * - "Verdict" : comparaison du taux de conversion et du CPA des deux côtés.
- *   Quand Search convertit mieux, PMax vous coûte des conversions ; quand
- *   PMax convertit mieux, le mot-clé Search fait peut-être doublon.
+ * - Une ligne = un terme de recherche PMax qui existe aussi côté Search, ou
+ *   qui contient votre marque. La comparaison se fait sur la requête entière,
+ *   sans tenir compte des majuscules, des accents ni de la ponctuation.
+ * - "Mot-clé identique" : un mot-clé Search actif a le même texte que le
+ *   terme. Si PMax diffuse quand même, vérifiez en premier le budget, l'Ad
+ *   Rank et le ciblage (zone, langue, audience) de la campagne Search.
+ * - "Verdict" : comparaison du taux de conversion des deux côtés. Il n'est
+ *   rendu que si chaque côté atteint MIN_VERDICT_CLICKS clics. En dessous, le
+ *   script l'écrit : "Doublon, trop peu de clics".
  *
  * LIMITES CONNUES
- * - Le script lit les catégories PMax (groupes de requêtes), pas les requêtes
- *   exactes : le rapprochement se fait sur les mots, il est indicatif.
- *   Vérifiez les termes exacts dans le rapport sur les termes de recherche
- *   de la campagne PMax avant d'exclure.
- * - Google renvoie parfois des métriques partielles sur certaines catégories
- *   (impressions sans clics ni coût) par seuil de confidentialité. Le CPA
- *   PMax est alors affiché "n/d".
- * - Seuls les termes Search ayant reçu au moins un clic sont analysés, pour
- *   garder un temps d'exécution raisonnable sur les gros comptes.
+ * - Google ne montre pas les requêtes trop rares, par confidentialité : les
+ *   totaux sont inférieurs à ceux de la campagne.
+ * - Une variante proche ("agence ads genève" et "agence google ads genève")
+ *   compte comme une autre requête : elle n'est pas rapprochée.
+ * - Seuls les termes ayant reçu au moins un clic sont comparés, pour garder
+ *   un temps d'exécution raisonnable sur les gros comptes.
  * - Les exclusions PMax se posent dans la campagne, au niveau du compte, ou
- *   avec les exclusions de marque : le script ne les
- *   pose pas, il vous donne la liste.
+ *   avec les exclusions de marque : le script ne les pose pas, il vous donne
+ *   la liste.
  */
 
 const CONFIG = {
@@ -54,27 +51,32 @@ const CONFIG = {
   // Période analysée : LAST_7_DAYS, LAST_14_DAYS, LAST_30_DAYS, LAST_MONTH...
   DATE_RANGE: 'LAST_30_DAYS',
 
-  // Termes de marque (en minuscules). Toute catégorie PMax qui en contient un
-  // est signalée "Marque", même sans chevauchement avec Search.
+  // Termes de marque. Tout terme PMax qui en contient un est signalé
+  // "Marque", même s'il n'existe pas côté Search.
   BRAND_TERMS: ['votremarque'],
 
-  // Catégories PMax ignorées en dessous de ce nombre de clics.
-  MIN_PMAX_CLICKS: 5,
+  // Termes PMax ignorés en dessous de ce nombre de clics (1 minimum).
+  MIN_PMAX_CLICKS: 1,
+
+  // Clics nécessaires de CHAQUE côté pour comparer les taux de conversion.
+  MIN_VERDICT_CLICKS: 10,
 
   // Nombre de lignes dans l'e-mail (le Sheet contient tout).
   EMAIL_TOP_N: 15,
 };
 
-// Mots vides retirés avant comparaison (français, anglais, allemand).
-const STOPWORDS = (
-  'le la les l de des du d un une et en pour a au aux sur avec dans par ou ' +
-  'the a an of for in to and with on at or by ' +
-  'der die das und fur mit von im in am zu oder'
-).split(' ');
+const VERDICT = {
+  BRAND: 'Marque dans PMax',
+  NO_SEARCH_CLICK: 'Mot-clé identique sans clic Search',
+  TOO_FEW: 'Doublon, trop peu de clics',
+  SEARCH_BETTER: 'Search convertit mieux',
+  PMAX_BETTER: 'PMax convertit mieux',
+  SIMILAR: 'Doublon, performance équivalente',
+};
 
 function main() {
   const spreadsheet = openConfiguredSpreadsheet_();
-  const pmaxCampaigns = getCampaigns_('PERFORMANCE_MAX');
+  const pmaxCampaigns = getPmaxCampaigns_();
   if (pmaxCampaigns.length === 0) {
     Logger.log('Aucune campagne Performance Max active. Fin du script.');
     return;
@@ -86,53 +88,57 @@ function main() {
   const searchTerms = getSearchTerms_();
   Logger.log(Object.keys(searchTerms).length + ' termes Search avec clics, ' + Object.keys(keywordIndex).length + ' mots-clés actifs.');
 
-  const categories = [];
+  const pmaxTerms = [];
+  const failures = [];
   pmaxCampaigns.forEach((campaign) => {
     try {
-      categories.push(...getPmaxCategories_(campaign));
+      getPmaxTerms_(campaign).forEach((term) => pmaxTerms.push(term));
     } catch (e) {
+      failures.push(campaign.name);
       Logger.log('[PMax] échec pour "' + campaign.name + '" : ' + e);
     }
   });
-  Logger.log(categories.length + ' catégories PMax avec au moins ' + CONFIG.MIN_PMAX_CLICKS + ' clics.');
+  // Aucune campagne lisible : mieux vaut une erreur qu'un rapport vide.
+  if (failures.length === pmaxCampaigns.length) {
+    throw new Error('Aucune campagne PMax n’a pu être lue. Voir les journaux.');
+  }
+  Logger.log(pmaxTerms.length + ' termes PMax lus.');
+  pmaxTerms.sort((a, b) => b.clicks - a.clicks);
 
   const overlaps = [];
-  const categoryRows = [];
-  categories.forEach((cat) => {
-    const analysis = analyseCategory_(cat, searchTerms, keywordIndex);
-    categoryRows.push([
-      cat.campaign, cat.label, cat.impressions, cat.clicks, round_(cat.cost), round_(cat.conversions),
+  const termRows = [];
+  pmaxTerms.forEach((term) => {
+    const analysis = analyseTerm_(term, searchTerms, keywordIndex);
+    termRows.push([
+      term.campaign, asText_(term.text), term.impressions, term.clicks, round_(term.cost), round_(term.conversions),
       analysis ? analysis.verdict : '',
     ]);
     if (analysis) overlaps.push(analysis);
   });
 
-  overlaps.sort((a, b) => b.pmax.clicks - a.pmax.clicks);
-
   writeSheet_(spreadsheet, 'Chevauchements', [
-    'Campagne PMax', 'Catégorie PMax', 'Marque', 'Mot-clé identique', 'Type de correspondance',
-    'Termes Search recoupés', 'Exemples de termes Search',
+    'Campagne PMax', 'Terme de recherche', 'Marque', 'Mot-clé identique', 'Type de correspondance', 'Campagnes Search',
     'PMax impr.', 'PMax clics', 'PMax coût', 'PMax conv.', 'PMax taux conv.', 'PMax CPA',
     'Search impr.', 'Search clics', 'Search coût', 'Search conv.', 'Search taux conv.', 'Search CPA',
     'Verdict', 'Piste',
   ], overlaps.map(overlapToRow_));
 
-  writeSheet_(spreadsheet, 'Catégories PMax', [
-    'Campagne', 'Catégorie', 'Impressions', 'Clics', 'Coût', 'Conversions', 'Verdict',
-  ], categoryRows);
+  writeSheet_(spreadsheet, 'Termes PMax', [
+    'Campagne', 'Terme de recherche', 'Impressions', 'Clics', 'Coût', 'Conversions', 'Verdict',
+  ], termRows);
 
-  sendSummaryEmail_(spreadsheet, pmaxCampaigns, categories, overlaps);
-  Logger.log('Terminé. ' + overlaps.length + ' chevauchement(s). Sheet : ' + spreadsheet.getUrl());
+  sendSummaryEmail_(spreadsheet, pmaxCampaigns, pmaxTerms, overlaps, failures);
+  Logger.log('Terminé. ' + overlaps.length + ' ligne(s) à examiner. Sheet : ' + spreadsheet.getUrl());
 }
 
 // ---------- Lecture du compte ----------
 
-function getCampaigns_(channelType) {
+function getPmaxCampaigns_() {
   const out = [];
   const rows = AdsApp.search(`
     SELECT campaign.id, campaign.name
     FROM campaign
-    WHERE campaign.advertising_channel_type = '${channelType}'
+    WHERE campaign.advertising_channel_type = 'PERFORMANCE_MAX'
       AND campaign.status = 'ENABLED'
   `);
   while (rows.hasNext()) {
@@ -158,21 +164,21 @@ function getSearchKeywords_() {
   while (rows.hasNext()) {
     const row = rows.next();
     const kw = row.adGroupCriterion.keyword;
-    const key = normalise_(kw.text).join(' ');
+    const key = normalise_(kw.text);
     if (!key) continue;
     if (!index[key]) index[key] = [];
-    index[key].push({ text: kw.text, matchType: kw.matchType, campaign: row.campaign.name, adGroup: row.adGroup.name });
+    index[key].push({ matchType: kw.matchType, campaign: row.campaign.name });
   }
   return index;
 }
 
-// Termes de recherche Search avec au moins un clic, agrégés par texte normalisé.
+// Termes de recherche Search avec au moins un clic, additionnés par requête.
 function getSearchTerms_() {
   const terms = {};
   const rows = AdsApp.search(`
     SELECT search_term_view.search_term, campaign.name,
            metrics.impressions, metrics.clicks, metrics.cost_micros,
-           metrics.conversions, metrics.conversions_value
+           metrics.conversions
     FROM search_term_view
     WHERE campaign.advertising_channel_type = 'SEARCH'
       AND campaign.status = 'ENABLED'
@@ -181,51 +187,44 @@ function getSearchTerms_() {
   `);
   while (rows.hasNext()) {
     const row = rows.next();
-    const raw = row.searchTermView.searchTerm;
-    const tokens = normalise_(raw);
-    if (tokens.length === 0) continue;
-    const key = tokens.join(' ');
-    if (!terms[key]) {
-      terms[key] = { text: raw, tokens: tokens, impressions: 0, clicks: 0, cost: 0, conversions: 0, value: 0, campaigns: {} };
-    }
+    const key = normalise_(row.searchTermView.searchTerm);
+    if (!key) continue;
+    if (!terms[key]) terms[key] = { impressions: 0, clicks: 0, cost: 0, conversions: 0, campaigns: {} };
     const t = terms[key];
-    t.impressions += row.metrics.impressions || 0;
-    t.clicks += row.metrics.clicks || 0;
-    t.cost += microsToUnits_(row.metrics.costMicros);
-    t.conversions += row.metrics.conversions || 0;
-    t.value += row.metrics.conversionsValue || 0;
+    t.impressions += num_(row.metrics.impressions);
+    t.clicks += num_(row.metrics.clicks);
+    t.cost += num_(row.metrics.costMicros) / 1e6;
+    t.conversions += num_(row.metrics.conversions);
     t.campaigns[row.campaign.name] = true;
   }
   return terms;
 }
 
-// Cette ressource exige un filtre sur UNE campagne à la fois.
-function getPmaxCategories_(campaign) {
+// Termes exacts d'une campagne PMax. Ne pas ajouter de champ segments.keyword.*
+// ici : Google retire alors les données Performance Max du résultat.
+function getPmaxTerms_(campaign) {
   const out = [];
   const rows = AdsApp.search(`
-    SELECT campaign_search_term_insight.category_label,
+    SELECT campaign_search_term_view.search_term,
            metrics.impressions, metrics.clicks, metrics.cost_micros,
-           metrics.conversions, metrics.conversions_value
-    FROM campaign_search_term_insight
-    WHERE campaign_search_term_insight.campaign_id = ${campaign.id}
+           metrics.conversions
+    FROM campaign_search_term_view
+    WHERE campaign.id = ${campaign.id}
       AND segments.date DURING ${CONFIG.DATE_RANGE}
-    ORDER BY metrics.clicks DESC
+      AND metrics.clicks >= ${Math.max(1, CONFIG.MIN_PMAX_CLICKS)}
   `);
   while (rows.hasNext()) {
     const row = rows.next();
-    const clicks = row.metrics.clicks || 0;
-    if (clicks < CONFIG.MIN_PMAX_CLICKS) continue;
-    const label = row.campaignSearchTermInsight.categoryLabel || '';
-    if (!label) continue;
+    const text = row.campaignSearchTermView.searchTerm;
+    if (!text) continue;
     out.push({
       campaign: campaign.name,
-      label: label,
-      tokens: normalise_(label),
-      impressions: row.metrics.impressions || 0,
-      clicks: clicks,
-      cost: microsToUnits_(row.metrics.costMicros),
-      conversions: row.metrics.conversions || 0,
-      value: row.metrics.conversionsValue || 0,
+      text: text,
+      key: normalise_(text),
+      impressions: num_(row.metrics.impressions),
+      clicks: num_(row.metrics.clicks),
+      cost: num_(row.metrics.costMicros) / 1e6,
+      conversions: num_(row.metrics.conversions),
     });
   }
   return out;
@@ -233,100 +232,62 @@ function getPmaxCategories_(campaign) {
 
 // ---------- Rapprochement ----------
 
-function analyseCategory_(cat, searchTerms, keywordIndex) {
-  if (cat.tokens.length === 0) return null;
-  const key = cat.tokens.join(' ');
+function analyseTerm_(term, searchTerms, keywordIndex) {
+  const brand = CONFIG.BRAND_TERMS.map(normalise_).some((b) => b && term.key.indexOf(b) !== -1);
+  const identical = keywordIndex[term.key] || [];
+  const found = searchTerms[term.key];
+  if (!brand && !found && identical.length === 0) return null;
 
-  const brand = CONFIG.BRAND_TERMS.some((b) => b && cat.label.toLowerCase().indexOf(b.toLowerCase()) !== -1);
-  const identical = keywordIndex[key] || [];
-
-  const matched = [];
-  Object.keys(searchTerms).forEach((termKey) => {
-    const term = searchTerms[termKey];
-    if (tokensOverlap_(cat.tokens, term.tokens)) matched.push(term);
-  });
-
-  if (!brand && matched.length === 0 && identical.length === 0) return null;
-
-  const search = { impressions: 0, clicks: 0, cost: 0, conversions: 0, value: 0 };
-  matched.forEach((t) => {
-    search.impressions += t.impressions;
-    search.clicks += t.clicks;
-    search.cost += t.cost;
-    search.conversions += t.conversions;
-    search.value += t.value;
-  });
-  matched.sort((a, b) => b.clicks - a.clicks);
-
-  const pmaxRate = cat.clicks ? cat.conversions / cat.clicks : 0;
+  const search = found || { impressions: 0, clicks: 0, cost: 0, conversions: 0, campaigns: {} };
+  const pmaxRate = term.clicks ? term.conversions / term.clicks : 0;
   const searchRate = search.clicks ? search.conversions / search.clicks : 0;
 
   let verdict;
   let hint;
   if (brand) {
-    verdict = 'Marque dans PMax';
+    verdict = VERDICT.BRAND;
     hint = 'Ajouter la marque aux exclusions de marque de la campagne PMax et la laisser à Search.';
-  } else if (matched.length === 0) {
-    verdict = 'Mot-clé identique sans clic Search';
-    hint = 'Le mot-clé existe mais ne reçoit rien : vérifier budget, Ad Rank et statut du groupe.';
-  } else if (search.clicks >= 10 && searchRate > pmaxRate * 1.2) {
-    verdict = 'Search convertit mieux';
-    hint = 'Exclure ces termes de PMax (négatifs de campagne ou de compte) et garder le mot-clé Search.';
-  } else if (cat.clicks >= 10 && pmaxRate > searchRate * 1.2) {
-    verdict = 'PMax convertit mieux';
-    hint = 'Vérifier annonces et page du mot-clé Search, ou le laisser à PMax.';
+  } else if (!found) {
+    verdict = VERDICT.NO_SEARCH_CLICK;
+    hint = 'Le mot-clé existe mais ne reçoit aucun clic sur cette requête : vérifier budget, Ad Rank et ciblage.';
+  } else if (term.clicks < CONFIG.MIN_VERDICT_CLICKS || search.clicks < CONFIG.MIN_VERDICT_CLICKS) {
+    verdict = VERDICT.TOO_FEW;
+    hint = 'Pas assez de clics pour comparer : allonger DATE_RANGE ou attendre.';
+  } else if (searchRate > pmaxRate * 1.2) {
+    verdict = VERDICT.SEARCH_BETTER;
+    hint = 'Exclure ce terme de PMax (négatif de campagne ou de compte) et garder le mot-clé Search.';
+  } else if (pmaxRate > searchRate * 1.2) {
+    verdict = VERDICT.PMAX_BETTER;
+    hint = 'Vérifier annonces et page du mot-clé Search, ou laisser ce terme à PMax.';
   } else {
-    verdict = 'Doublon, performance équivalente';
-    hint = 'Choisir un seul canal pour ces termes afin de simplifier l’attribution.';
+    verdict = VERDICT.SIMILAR;
+    hint = 'Choisir un seul canal pour ce terme afin de simplifier l’attribution.';
   }
 
-  return {
-    pmax: cat,
-    brand: brand,
-    identical: identical,
-    matched: matched,
-    search: search,
-    pmaxRate: pmaxRate,
-    searchRate: searchRate,
-    verdict: verdict,
-    hint: hint,
-  };
+  return { pmax: term, search: search, brand: brand, identical: identical, pmaxRate: pmaxRate, searchRate: searchRate, verdict: verdict, hint: hint };
 }
 
-// Deux jeux de mots se recoupent si l'un contient l'autre (au moins un mot
-// significatif en commun, et tous les mots du plus court présents dans le
-// plus long).
-function tokensOverlap_(a, b) {
-  const short = a.length <= b.length ? a : b;
-  const long = a.length <= b.length ? b : a;
-  if (short.length === 0) return false;
-  return short.every((t) => long.indexOf(t) !== -1);
-}
-
+// Minuscules, sans accents ni ponctuation, espaces simples.
 function normalise_(text) {
-  if (!text) return [];
-  return text
+  return String(text || '')
     .toLowerCase()
     .normalize('NFD')
     .replace(/[̀-ͯ]/g, '')
-    .replace(/[^a-z0-9\s]/g, ' ')
-    .split(/\s+/)
-    .filter((t) => t && STOPWORDS.indexOf(t) === -1);
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ')
+    .trim();
 }
 
 // ---------- Sorties ----------
 
 function overlapToRow_(o) {
-  const c = o.pmax;
+  const p = o.pmax;
   const s = o.search;
   return [
-    c.campaign, c.label, o.brand ? 'oui' : '',
-    o.identical.length ? 'oui' : '',
+    p.campaign, asText_(p.text), o.brand ? 'oui' : '', o.identical.length ? 'oui' : '',
     o.identical.map((k) => k.matchType).filter(uniq_).join(', '),
-    o.matched.length,
-    o.matched.slice(0, 3).map((t) => t.text).join(' | '),
-    c.impressions, c.clicks, round_(c.cost), round_(c.conversions), pct_(o.pmaxRate), cpa_(c.cost, c.conversions),
-    s.impressions, s.clicks, round_(s.cost), round_(s.conversions), pct_(o.searchRate), cpa_(s.cost, s.conversions),
+    Object.keys(s.campaigns).concat(o.identical.map((k) => k.campaign)).filter(uniq_).join(' | '),
+    p.impressions, p.clicks, round_(p.cost), round_(p.conversions), pct_(o.pmaxRate), cpa_(p.cost, p.conversions),
+    s.impressions, s.clicks, round_(s.cost), round_(s.conversions), s.clicks ? pct_(o.searchRate) : 'n/d', cpa_(s.cost, s.conversions),
     o.verdict, o.hint,
   ];
 }
@@ -341,29 +302,35 @@ function writeSheet_(spreadsheet, sheetName, headers, rows) {
   sheet.autoResizeColumns(1, headers.length);
 }
 
-function sendSummaryEmail_(spreadsheet, campaigns, categories, overlaps) {
+function sendSummaryEmail_(spreadsheet, campaigns, pmaxTerms, overlaps, failures) {
   if (!CONFIG.EMAIL_RECIPIENTS || CONFIG.EMAIL_RECIPIENTS.length === 0) return;
   const account = AdsApp.currentAccount();
   const currency = account.getCurrencyCode();
   const today = new Date().toLocaleDateString('fr-CH');
 
-  const pmaxClicksInOverlap = overlaps.reduce((sum, o) => sum + o.pmax.clicks, 0);
-  const pmaxCostInOverlap = overlaps.reduce((sum, o) => sum + o.pmax.cost, 0);
-  const brandCount = overlaps.filter((o) => o.brand).length;
-  const searchBetter = overlaps.filter((o) => o.verdict === 'Search convertit mieux').length;
+  const shared = overlaps.filter((o) => o.search.clicks > 0);
+  const sharedClicks = shared.reduce((sum, o) => sum + o.pmax.clicks, 0);
+  const sharedCost = shared.reduce((sum, o) => sum + o.pmax.cost, 0);
+  const brandRows = overlaps.filter((o) => o.brand);
+  const brandCost = brandRows.reduce((sum, o) => sum + o.pmax.cost, 0);
+  const searchBetter = overlaps.filter((o) => o.verdict === VERDICT.SEARCH_BETTER).length;
 
-  let body = 'Cannibalisation Search / PMax — ' + today + '\n';
+  let body = 'Cannibalisation Search / PMax - ' + today + '\n';
   body += 'Compte : ' + account.getName() + ' (' + account.getCustomerId() + ')\n';
   body += 'Période : ' + CONFIG.DATE_RANGE + '\n\n';
-  body += campaigns.length + ' campagne(s) PMax, ' + categories.length + ' catégorie(s) analysée(s)\n';
-  body += overlaps.length + ' catégorie(s) recoupent des termes Search : ' + pmaxClicksInOverlap + ' clics PMax, ' + round_(pmaxCostInOverlap) + ' ' + currency + '\n';
-  body += brandCount + ' catégorie(s) de marque dans PMax, ' + searchBetter + ' catégorie(s) où Search convertit mieux\n\n';
+  if (failures.length > 0) {
+    body += 'ATTENTION, campagne(s) non lue(s) : ' + failures.join(', ') + '\n\n';
+  }
+  body += campaigns.length + ' campagne(s) PMax, ' + pmaxTerms.length + ' terme(s) analysé(s)\n';
+  body += shared.length + ' terme(s) avec des clics des deux côtés : ' + sharedClicks + ' clics PMax, ' + round_(sharedCost) + ' ' + currency + '\n';
+  body += brandRows.length + ' terme(s) de marque dans PMax : ' + round_(brandCost) + ' ' + currency + '\n';
+  body += searchBetter + ' terme(s) où Search convertit mieux\n\n';
 
   if (overlaps.length > 0) {
     body += 'Top ' + Math.min(CONFIG.EMAIL_TOP_N, overlaps.length) + ' (par clics PMax) :\n';
     overlaps.slice(0, CONFIG.EMAIL_TOP_N).forEach((o) => {
-      body += '- ' + o.pmax.label + ' : PMax ' + o.pmax.clicks + ' clics / ' + pct_(o.pmaxRate) + ' conv.'
-        + ' vs Search ' + o.search.clicks + ' clics / ' + pct_(o.searchRate) + ' conv.'
+      body += '- ' + o.pmax.text + ' : PMax ' + o.pmax.clicks + ' clics / ' + pct_(o.pmaxRate) + ' conv.'
+        + ' vs Search ' + o.search.clicks + ' clics' + (o.search.clicks ? ' / ' + pct_(o.searchRate) + ' conv.' : '')
         + ' -> ' + o.verdict + (o.identical.length ? ' (mot-clé identique)' : '') + '\n';
     });
     body += '\n';
@@ -372,7 +339,7 @@ function sendSummaryEmail_(spreadsheet, campaigns, categories, overlaps) {
 
   MailApp.sendEmail({
     to: CONFIG.EMAIL_RECIPIENTS.join(','),
-    subject: 'Cannibalisation Search / PMax - ' + today + ' - ' + overlaps.length + ' chevauchement(s)',
+    subject: 'Cannibalisation Search / PMax - ' + today + ' - ' + shared.length + ' terme(s) en commun',
     body: body,
   });
 }
@@ -386,8 +353,14 @@ function openConfiguredSpreadsheet_() {
   return SpreadsheetApp.openByUrl(CONFIG.SPREADSHEET_URL);
 }
 
-function microsToUnits_(micros) {
-  return micros ? micros / 1e6 : 0;
+// L'API renvoie parfois les nombres sous forme de texte.
+function num_(value) {
+  return Number(value) || 0;
+}
+
+// Empêche Sheets de lire un terme comme une formule (ex. "+41 22...").
+function asText_(text) {
+  return /^[=+\-@]/.test(text) ? "'" + text : text;
 }
 
 function round_(n) {
@@ -399,9 +372,7 @@ function pct_(rate) {
 }
 
 function cpa_(cost, conversions) {
-  if (!conversions) return 'n/d';
-  if (!cost) return 'n/d';
-  return round_(cost / conversions);
+  return cost && conversions ? round_(cost / conversions) : 'n/d';
 }
 
 function uniq_(value, index, arr) {

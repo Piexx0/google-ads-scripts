@@ -3,10 +3,10 @@
  * Par Pierre Bordier — https://pierrebordier.com
  *
  * Performance Max diffuse sur des recherches et des placements
- * Display/YouTube que vous n'avez pas choisis. Ce script lit les catégories
- * de recherche et les placements (lecture seule, aucune
- * modification du compte) et les publie dans un Google Sheet, avec un
- * résumé envoyé par e-mail.
+ * Display/YouTube que vous n'avez pas choisis. Ce script lit les termes de
+ * recherche exacts et les placements (lecture seule, aucune modification du
+ * compte) et les publie dans un Google Sheet, avec un résumé envoyé par
+ * e-mail.
  *
  * INSTALLATION
  * 1. Google Ads > Outils et paramètres > Actions groupées > Scripts > "+".
@@ -14,25 +14,22 @@
  *    ci-dessous par vos propres valeurs.
  * 3. Créez d'abord un Google Sheet vide, copiez son URL dans SPREADSHEET_URL
  *    (le script crée/écrase deux onglets dedans : "Search terms" et
- *    "Placements" — ne réutilisez pas un Sheet contenant des données à
+ *    "Placements". Ne réutilisez pas un Sheet contenant des données à
  *    garder).
  * 4. "Aperçu" pour un premier test, puis "Enregistrer".
  * 5. Planifiez l'exécution (icône horloge) : hebdomadaire est un bon
  *    rythme par défaut.
  *
  * LIMITES CONNUES
- * - "campaign_search_term_insight" est une ressource assez récente de
- *   l'API Google Ads : Google peut renvoyer des métriques partielles
- *   (impressions seules, sans clics/coût) sur certaines catégories, par
- *   seuil de confidentialité. C'est un comportement normal côté Google,
- *   pas un bug du script.
- * - Si Google modifie les champs disponibles sur "performance_max_placement_view"
- *   ou "campaign_search_term_insight", ce script peut renvoyer une erreur
- *   "field not compatible" ponctuelle. Vérifiez alors le schéma à jour sur
+ * - Google ne montre pas les requêtes trop rares, par confidentialité : le
+ *   total des termes est inférieur à celui de la campagne.
+ * - Pour les placements, Google ne fournit que les impressions : ni clics,
+ *   ni coût.
+ * - Si Google modifie les champs disponibles sur "campaign_search_term_view"
+ *   ou "performance_max_placement_view", le rapport concerné échoue : il est
+ *   signalé dans l'e-mail et dans les journaux, l'autre continue. Le schéma
+ *   à jour est sur
  *   https://developers.google.com/google-ads/api/fields/latest/overview
- *   et ajustez les champs du SELECT correspondant — chaque rapport est
- *   isolé dans son propre try/catch, donc une erreur sur l'un n'empêche
- *   pas l'autre de s'exécuter.
  */
 
 const CONFIG = {
@@ -47,8 +44,12 @@ const CONFIG = {
   // LAST_14_DAYS, LAST_30_DAYS, LAST_MONTH, THIS_MONTH...
   DATE_RANGE: 'LAST_30_DAYS',
 
-  // Nombre de catégories affichées dans le résumé e-mail (le Sheet, lui,
-  // contient toujours la liste complète).
+  // Termes ignorés en dessous de ce nombre d'impressions. Augmentez-le sur un
+  // très gros compte pour alléger le Sheet.
+  MIN_IMPRESSIONS: 1,
+
+  // Nombre de termes affichés dans le résumé e-mail (le Sheet, lui, contient
+  // toujours la liste complète).
   EMAIL_TOP_N: 10,
 };
 
@@ -64,31 +65,38 @@ function main() {
 
   const searchTermRows = [];
   const placementRows = [];
+  const failures = [];
 
   campaigns.forEach((campaign) => {
     try {
-      searchTermRows.push(...getSearchTermInsights_(campaign));
+      getSearchTerms_(campaign).forEach((row) => searchTermRows.push(row));
     } catch (e) {
+      failures.push('Search terms, ' + campaign.name);
       Logger.log('[Search terms] échec pour la campagne "' + campaign.name + '" : ' + e);
     }
     try {
-      placementRows.push(...getPlacementInsights_(campaign));
+      getPlacements_(campaign).forEach((row) => placementRows.push(row));
     } catch (e) {
+      failures.push('Placements, ' + campaign.name);
       Logger.log('[Placements] échec pour la campagne "' + campaign.name + '" : ' + e);
     }
   });
 
+  // Les termes les plus coûteux en premier, toutes campagnes confondues.
+  searchTermRows.sort((a, b) => b[4] - a[4] || b[2] - a[2]);
+  placementRows.sort((a, b) => b[3] - a[3]);
+
   writeSheet_(spreadsheet, 'Search terms', [
-    'Campagne', 'Catégorie de recherche', 'Impressions', 'Clics', 'Conversions', 'Valeur conv.', 'Coût',
+    'Campagne', 'Terme de recherche', 'Impressions', 'Clics', 'Coût', 'Conversions', 'Valeur conv.',
   ], searchTermRows);
 
   writeSheet_(spreadsheet, 'Placements', [
-    'Campagne', 'Type', 'Placement', 'Impressions', 'Clics', 'Coût',
+    'Campagne', 'Type', 'Placement', 'Impressions',
   ], placementRows);
 
-  sendSummaryEmail_(spreadsheet, campaigns, searchTermRows, placementRows);
+  sendSummaryEmail_(spreadsheet, campaigns, searchTermRows, placementRows, failures);
 
-  Logger.log('Terminé. ' + searchTermRows.length + ' lignes search terms, ' + placementRows.length + ' lignes placements. Sheet : ' + spreadsheet.getUrl());
+  Logger.log('Terminé. ' + searchTermRows.length + ' termes de recherche, ' + placementRows.length + ' placements. Sheet : ' + spreadsheet.getUrl());
 }
 
 function openConfiguredSpreadsheet_() {
@@ -115,52 +123,50 @@ function getPerformanceMaxCampaigns_() {
   return campaigns;
 }
 
-// "campaign_search_term_insight" exige de filtrer sur UNE seule campagne à
-// la fois (contrainte de l'API Google Ads pour cette ressource) : on boucle
-// donc campagne par campagne plutôt que de tout récupérer en une requête.
-function getSearchTermInsights_(campaign) {
+// Termes exacts de la campagne. Ne pas ajouter de champ segments.keyword.* ici :
+// Google retire alors les données Performance Max du résultat.
+function getSearchTerms_(campaign) {
   const rows = AdsApp.search(`
     SELECT
-      campaign_search_term_insight.category_label,
+      campaign_search_term_view.search_term,
       metrics.impressions,
       metrics.clicks,
+      metrics.cost_micros,
       metrics.conversions,
-      metrics.conversions_value,
-      metrics.cost_micros
-    FROM campaign_search_term_insight
-    WHERE campaign_search_term_insight.campaign_id = ${campaign.id}
+      metrics.conversions_value
+    FROM campaign_search_term_view
+    WHERE campaign.id = ${campaign.id}
       AND segments.date DURING ${CONFIG.DATE_RANGE}
-    ORDER BY metrics.impressions DESC
+      AND metrics.impressions >= ${Math.max(1, CONFIG.MIN_IMPRESSIONS)}
   `);
   const out = [];
   while (rows.hasNext()) {
     const row = rows.next();
     out.push([
       campaign.name,
-      row.campaignSearchTermInsight.categoryLabel || '(non catégorisé)',
-      row.metrics.impressions || 0,
-      row.metrics.clicks || 0,
-      row.metrics.conversions || 0,
-      row.metrics.conversionsValue || 0,
-      microsToUnits_(row.metrics.costMicros),
+      asText_(row.campaignSearchTermView.searchTerm || ''),
+      num_(row.metrics.impressions),
+      num_(row.metrics.clicks),
+      round_(num_(row.metrics.costMicros) / 1e6),
+      round_(num_(row.metrics.conversions)),
+      round_(num_(row.metrics.conversionsValue)),
     ]);
   }
   return out;
 }
 
-function getPlacementInsights_(campaign) {
+// Google ne fournit que les impressions pour cette ressource.
+function getPlacements_(campaign) {
   const rows = AdsApp.search(`
     SELECT
+      campaign.id,
       performance_max_placement_view.placement_type,
       performance_max_placement_view.display_name,
       performance_max_placement_view.target_url,
-      metrics.impressions,
-      metrics.clicks,
-      metrics.cost_micros
+      metrics.impressions
     FROM performance_max_placement_view
     WHERE campaign.id = ${campaign.id}
       AND segments.date DURING ${CONFIG.DATE_RANGE}
-    ORDER BY metrics.impressions DESC
   `);
   const out = [];
   while (rows.hasNext()) {
@@ -169,17 +175,25 @@ function getPlacementInsights_(campaign) {
     out.push([
       campaign.name,
       view.placementType || '',
-      view.displayName || view.targetUrl || '(inconnu)',
-      row.metrics.impressions || 0,
-      row.metrics.clicks || 0,
-      microsToUnits_(row.metrics.costMicros),
+      asText_(view.displayName || view.targetUrl || '(inconnu)'),
+      num_(row.metrics.impressions),
     ]);
   }
   return out;
 }
 
-function microsToUnits_(micros) {
-  return micros ? Math.round((micros / 1e6) * 100) / 100 : 0;
+// L'API renvoie parfois les nombres sous forme de texte.
+function num_(value) {
+  return Number(value) || 0;
+}
+
+function round_(n) {
+  return Math.round(n * 100) / 100;
+}
+
+// Empêche Sheets de lire un texte comme une formule (ex. "+41 22...").
+function asText_(text) {
+  return /^[=+\-@]/.test(text) ? "'" + text : text;
 }
 
 function writeSheet_(spreadsheet, sheetName, headers, rows) {
@@ -194,24 +208,28 @@ function writeSheet_(spreadsheet, sheetName, headers, rows) {
   sheet.autoResizeColumns(1, headers.length);
 }
 
-function sendSummaryEmail_(spreadsheet, campaigns, searchTermRows, placementRows) {
+function sendSummaryEmail_(spreadsheet, campaigns, searchTermRows, placementRows, failures) {
   if (!CONFIG.EMAIL_RECIPIENTS || CONFIG.EMAIL_RECIPIENTS.length === 0) return;
 
-  const currency = AdsApp.currentAccount().getCurrencyCode();
-  const topCategories = searchTermRows.slice(0, CONFIG.EMAIL_TOP_N);
+  const account = AdsApp.currentAccount();
+  const currency = account.getCurrencyCode();
+  const topTerms = searchTermRows.slice(0, CONFIG.EMAIL_TOP_N);
   const today = new Date().toLocaleDateString('fr-CH');
 
-  let body = 'Rapport PMax Insights — ' + today + '\n';
-  body += 'Compte : ' + AdsApp.currentAccount().getName() + ' (' + AdsApp.currentAccount().getCustomerId() + ')\n';
+  let body = 'Rapport PMax Insights - ' + today + '\n';
+  body += 'Compte : ' + account.getName() + ' (' + account.getCustomerId() + ')\n';
   body += 'Période : ' + CONFIG.DATE_RANGE + '\n\n';
+  if (failures.length > 0) {
+    body += 'ATTENTION, rapport(s) en échec : ' + failures.join(' ; ') + '\n\n';
+  }
   body += campaigns.length + ' campagne(s) Performance Max analysée(s)\n';
-  body += searchTermRows.length + ' ligne(s) de catégories de search terms\n';
+  body += searchTermRows.length + ' terme(s) de recherche\n';
   body += placementRows.length + ' placement(s) trouvé(s)\n\n';
 
-  if (topCategories.length > 0) {
-    body += 'Top ' + topCategories.length + ' catégories de search terms (par impressions) :\n';
-    topCategories.forEach((row) => {
-      body += '- ' + row[1] + ' (' + row[0] + ') : ' + row[2] + ' impr., ' + row[3] + ' clics, ' + row[6] + ' ' + currency + '\n';
+  if (topTerms.length > 0) {
+    body += 'Top ' + topTerms.length + ' des termes de recherche (par coût) :\n';
+    topTerms.forEach((row) => {
+      body += '- ' + row[1].replace(/^'/, '') + ' (' + row[0] + ') : ' + row[3] + ' clics, ' + row[4] + ' ' + currency + ', ' + row[5] + ' conv.\n';
     });
     body += '\n';
   }

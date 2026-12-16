@@ -8,8 +8,8 @@ By [Pierre Bordier](https://pierrebordier.com), freelance Google Ads consultant 
 |---|---|---|---|
 | [Budget pacing alert](en/budget-pacing-alert.js) | An email when month-to-date spend runs ahead of budget, when the end-of-month projection drifts, or when yesterday spiked. | Daily | [Google Ads budget pacing script](https://pierrebordier.com/en/resources/scripts/budget-pacing-alert) |
 | [Change history report](en/change-history-report.js) | Who paused what, when, and from which tool: status and budget changes, auto-applied recommendations included. | Weekly or daily | [Google Ads change history script](https://pierrebordier.com/en/resources/scripts/change-history-report) |
-| [Performance Max search terms](en/pmax-insights-report.js) | What your Performance Max campaigns really serve: search categories and placements, exported to a Google Sheet every week. | Weekly | [Performance Max search terms script](https://pierrebordier.com/en/resources/scripts/performance-max-search-terms) |
-| [Search / Performance Max cannibalisation](en/search-pmax-cannibalisation.js) | The queries Performance Max takes from your Search campaigns, with the performance on each side and a verdict per category. | Weekly | [Search vs Performance Max cannibalisation script](https://pierrebordier.com/en/resources/scripts/search-performance-max-cannibalisation) |
+| [Performance Max search terms](en/pmax-insights-report.js) | What your Performance Max campaigns really serve: exact search terms and placements, exported to a Google Sheet every week. | Weekly | [Performance Max search terms script](https://pierrebordier.com/en/resources/scripts/performance-max-search-terms) |
+| [Search / Performance Max cannibalisation](en/search-pmax-cannibalisation.js) | The queries Performance Max takes from your Search campaigns, with the performance on each side and a verdict per query. | Weekly | [Search vs Performance Max cannibalisation script](https://pierrebordier.com/en/resources/scripts/search-performance-max-cannibalisation) |
 
 French versions (comments and emails in French) are in [`fr/`](fr/).
 
